@@ -4,12 +4,18 @@ import adminAuth from "../middleware/adminAuth.js";
 
 const router = express.Router();
 
-// GET all quizzes
+// GET all quizzes — filter by grade if provided
 router.get("/", async (req, res) => {
+  const { grade } = req.query;
   try {
-    const result = await pgClient.query(
-      "SELECT q.*, l.title as lesson_title, COUNT(qs.id)::int as question_count FROM quizzes q LEFT JOIN lessons l ON q.lesson_id = l.id LEFT JOIN questions qs ON qs.quiz_id = q.id GROUP BY q.id, l.title ORDER BY q.created_at DESC"
-    );
+    let query = "SELECT q.*, l.title as lesson_title, COUNT(qs.id)::int as question_count FROM quizzes q LEFT JOIN lessons l ON q.lesson_id = l.id LEFT JOIN questions qs ON qs.quiz_id = q.id";
+    let params = [];
+    if (grade) {
+      query += " WHERE q.grade = $1";
+      params = [grade];
+    }
+    query += " GROUP BY q.id, l.title ORDER BY q.created_at DESC";
+    const result = await pgClient.query(query, params);
     res.json(result.rows);
   } catch (err) {
     console.error(err);
@@ -22,11 +28,7 @@ router.get("/:id", async (req, res) => {
   try {
     const quizResult = await pgClient.query("SELECT * FROM quizzes WHERE id = $1", [req.params.id]);
     if (quizResult.rows.length === 0) return res.status(404).json({ message: "Quiz not found" });
-
-    const questionsResult = await pgClient.query(
-      "SELECT * FROM questions WHERE quiz_id = $1",
-      [req.params.id]
-    );
+    const questionsResult = await pgClient.query("SELECT * FROM questions WHERE quiz_id = $1", [req.params.id]);
     res.json({ ...quizResult.rows[0], questions: questionsResult.rows });
   } catch (err) {
     console.error(err);
@@ -36,14 +38,14 @@ router.get("/:id", async (req, res) => {
 
 // POST create quiz with questions (teacher only)
 router.post("/", adminAuth, async (req, res) => {
-  const { title, lesson_id, teacher_id, stars_reward, questions } = req.body;
+  const { title, lesson_id, teacher_id, stars_reward, questions, grade } = req.body;
   try {
+    const actualStars = questions && questions.length > 0 ? questions.length : (stars_reward || 5);
     const quizResult = await pgClient.query(
-      "INSERT INTO quizzes (title, lesson_id, teacher_id, stars_reward) VALUES ($1, $2, $3, $4) RETURNING *",
-      [title, lesson_id, teacher_id, stars_reward || 5]
+      "INSERT INTO quizzes (title, lesson_id, teacher_id, stars_reward, grade) VALUES ($1, $2, $3, $4, $5) RETURNING *",
+      [title, lesson_id, teacher_id, actualStars, grade || 5]
     );
     const quiz = quizResult.rows[0];
-
     if (questions && questions.length > 0) {
       for (const q of questions) {
         await pgClient.query(
@@ -52,8 +54,34 @@ router.post("/", adminAuth, async (req, res) => {
         );
       }
     }
-
     res.status(201).json(quiz);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// PUT update quiz (teacher only)
+router.put("/:id", adminAuth, async (req, res) => {
+  const { title, lesson_id, grade, questions } = req.body;
+  try {
+    const actualStars = questions && questions.length > 0 ? questions.length : undefined;
+    const result = await pgClient.query(
+      "UPDATE quizzes SET title = $1, lesson_id = $2, grade = $3" + (actualStars !== undefined ? ", stars_reward = $5" : "") + " WHERE id = $4 RETURNING *",
+      actualStars !== undefined
+        ? [title, lesson_id, grade || 5, req.params.id, actualStars]
+        : [title, lesson_id, grade || 5, req.params.id]
+    );
+    if (questions && questions.length > 0) {
+      await pgClient.query("DELETE FROM questions WHERE quiz_id = $1", [req.params.id]);
+      for (const q of questions) {
+        await pgClient.query(
+          "INSERT INTO questions (quiz_id, question_text, option_a, option_b, option_c, option_d, correct_option) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+          [req.params.id, q.question_text, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_option]
+        );
+      }
+    }
+    res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Internal server error" });

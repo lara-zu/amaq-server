@@ -23,7 +23,7 @@ router.post("/login", async (req, res) => {
 
 // POST /api/auth/signup
 router.post("/signup", async (req, res) => {
-  const { email, password, role, username } = req.body;
+  const { email, password, role, username, firstName, lastName, grade } = req.body;
   try {
     const exists = await pgClient.query(
       "SELECT * FROM users WHERE email = $1",
@@ -33,8 +33,8 @@ router.post("/signup", async (req, res) => {
       return res.status(400).json({ message: "User already exists" });
     }
     const result = await pgClient.query(
-      "INSERT INTO users (email, password, role, username) VALUES ($1, $2, $3, $4) RETURNING *",
-      [email, password, role || "student", username || ""]
+      "INSERT INTO users (email, password, role, username, first_name, last_name, grade) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
+      [email, password, role || "student", username || "", firstName || "", lastName || "", grade || null]
     );
     res.status(201).json({ user: result.rows[0] });
   } catch (err) {
